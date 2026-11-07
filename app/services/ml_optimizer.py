@@ -740,7 +740,7 @@ class MLCompositionOptimizer:
 
 
 class PelletMLSystem:
-    def __init__(self, db_path: str = None, use_remote: bool = False, **ssh_kwargs):
+    def __init__(self, db_path: str = None, use_remote: bool = False, allow_auto_train: bool = False, **ssh_kwargs):
         # По умолчанию БД в папке data/ относительно рабочей директории
         if db_path is None:
             db_path = os.path.join('data', 'pellets_data.db')
@@ -774,9 +774,11 @@ class PelletMLSystem:
         self.components = self.load_components()
         self.training_data = self.load_training_data()
         
-        # АВТОМАТИЧЕСКАЯ ИНИЦИАЛИЗАЦИЯ МОДЕЛЕЙ ПРИ ПЕРВОМ ЗАПУСКЕ
-        if not models_loaded or not self.predictor.is_trained:
+        # Инициализация моделей: в веб-процессе обучение строго запрещено
+        if (not models_loaded or not self.predictor.is_trained) and allow_auto_train:
             self._initialize_default_models()
+        elif not models_loaded or not self.predictor.is_trained:
+            logger.info("ℹ️ ML модели legacy не загружены. Обучение в веб-воркере отключено. Используйте CLI scripts/train_legacy.py.")
     
     def _connect_remote_db(self):
         """Подключается к удалённой БД через SSH-туннель."""
@@ -1394,7 +1396,7 @@ class PelletMLSystem:
 
 
 _ml_system = None
-def get_ml_system(use_remote: bool = False, **ssh_kwargs):
+def get_ml_system(use_remote: bool = False, allow_auto_train: bool = False, **ssh_kwargs):
     """
     Получение ML-системы с поддержкой удалённой БД.
     
@@ -1435,9 +1437,9 @@ def get_ml_system(use_remote: bool = False, **ssh_kwargs):
     
     if _ml_system is None:
         if use_remote:
-            _ml_system = PelletMLSystem(use_remote=True, **ssh_kwargs)
+            _ml_system = PelletMLSystem(use_remote=True, allow_auto_train=allow_auto_train, **ssh_kwargs)
         else:
-            _ml_system = PelletMLSystem()
+            _ml_system = PelletMLSystem(allow_auto_train=allow_auto_train)
     
     return _ml_system
 

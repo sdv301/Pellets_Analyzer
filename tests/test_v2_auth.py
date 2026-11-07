@@ -228,3 +228,42 @@ def test_saved_recipes_api(authed):
     assert get_res.status_code == 200
     assert len(get_res.get_json()["recipes"]) >= 1
     assert get_res.get_json()["recipes"][0]["recipe_name"] == "Тестовый рецепт"
+
+
+def test_saved_recipes_xss_and_input_validation(authed):
+    # 1. Попытка сохранить XSS payload в имени и составе
+    xss_payload = "<script>alert(1)</script><img src=x onerror=alert('xss')>Особый рецепт"
+    res = authed.post("/api/ml/save_recipe", json={
+        "composition": {"<script>Сосна</script>": 60, "Ель": 40},
+        "recipe_name": xss_payload,
+        "notes": "<b onclick=evil()>Важная заметка</b>"
+    })
+    assert res.status_code == 200
+    saved_name = res.get_json().get("recipe_name", "")
+    assert "<script>" not in saved_name
+    assert "<img" not in saved_name
+
+    # 2. Проверка выборки из API
+    get_res = authed.get("/api/ml/saved_recipes")
+    assert get_res.status_code == 200
+    recipes = get_res.get_json()["recipes"]
+    latest = recipes[0]
+    assert "<script>" not in latest["recipe_name"]
+    for comp in latest["composition"].keys():
+        assert "<script>" not in comp
+
+    # 3. Валидация нечисловых и некорректных значений долей
+    bad_val = authed.post("/api/ml/save_recipe", json={
+        "composition": {"Сосна": "abc", "Ель": 40}
+    })
+    assert bad_val.status_code == 400
+
+    bad_range = authed.post("/api/ml/save_recipe", json={
+        "composition": {"Сосна": -10, "Ель": 110}
+    })
+    assert bad_range.status_code == 400
+
+    bad_sum = authed.post("/api/ml/save_recipe", json={
+        "composition": {"Сосна": 80, "Ель": 80}
+    })
+    assert bad_sum.status_code == 400

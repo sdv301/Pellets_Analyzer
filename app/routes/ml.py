@@ -1,5 +1,7 @@
 # app/routes/ml.py — ML Dashboard, обучение, оптимизация
 import json
+import re
+import math
 import os
 import sqlite3
 import threading
@@ -218,91 +220,6 @@ def _v2_training_refused_payload():
     return message
 
 
-def _train_async_task(target_properties, algorithm, input_features, user_id=None):
-    """Фоновая задача обучения."""
-    db_path = _get_db_path()
-    started_at = time.perf_counter()
-    try:
-        _update_training_status(
-            db_path=db_path,
-            is_training=True,
-            progress=10,
-            message='Загрузка данных...',
-            result=None,
-            error=None,
-            started_at=time.time(),
-        )
-
-        ml_system = _get_ml_system()
-
-        _update_training_status(
-            db_path=db_path,
-            progress=30,
-            message='Подготовка данных...',
-        )
-        time.sleep(0.5)  # UI update
-
-        _update_training_status(
-            db_path=db_path,
-            progress=50,
-            message='Обучение моделей...',
-        )
-
-        result = ml_system.train_models(target_properties, algorithm, selected_features=input_features)
-
-        _update_training_status(
-            db_path=db_path,
-            progress=90,
-            message='Сохранение результатов...',
-        )
-
-        if result.get('success'):
-            # Сохраняем модели в user_ml_models для отображения
-            if user_id:
-                from app.auth.auth import save_ml_model
-                status = ml_system.get_ml_system_status()
-                for prop, metrics in status.get('model_metrics', {}).items():
-                    training_metrics = metrics.get('training_metrics', {})
-                    composition_text = ', '.join(status.get('available_components', [])[:5])
-                    save_ml_model(
-                        db_path, user_id,
-                        model_name=f'Model_{prop}',
-                        target_property=prop,
-                        algorithm=metrics.get('algorithm_used', algorithm),
-                        r2_score=training_metrics.get('r2_score', 0),
-                        mae=training_metrics.get('mae', 0),
-                        cv_r2=training_metrics.get('cv_r2', 0),
-                        training_data_size=status.get('training_data_size', 0),
-                        composition_text=composition_text
-                    )
-
-            _update_training_status(
-                db_path=db_path,
-                result=result,
-                progress=100,
-                message='Обучение завершено!',
-            )
-        else:
-            err = result.get('error', 'Обучение не удалось')
-            _update_training_status(
-                db_path=db_path,
-                error=err,
-                message=err,
-            )
-
-    except Exception as e:
-        _update_training_status(
-            db_path=db_path,
-            error=str(e),
-            message=f'Ошибка: {str(e)}',
-        )
-    finally:
-        _update_training_status(
-            db_path=db_path,
-            is_training=False,
-            finished_at=time.time(),
-        )
-        logger.info("ml_train_async completed in %.2fms", (time.perf_counter() - started_at) * 1000.0)
 
 
 @ml_bp.route('/ml_dashboard')
@@ -600,19 +517,44 @@ def ai_ml_history():
 @ml_bp.route('/api/ml/save_recipe', methods=['POST'])
 @login_required
 def api_save_recipe():
-    """Сохраняет рецепт в серверную базу данных (для операторов и лаборантов)."""
+    """Сохраняет рецепт в серверную базу данных с валидацией и санитизацией XSS."""
     try:
         data = request.get_json(silent=True) or {}
         composition = data.get('composition', {})
-        if not composition:
-            return jsonify({'success': False, 'error': 'Состав не указан'}), 400
+        if not isinstance(composition, dict) or not composition or len(composition) > 50:
+            return jsonify({'success': False, 'error': 'Состав должен быть словарем от 1 до 50 компонентов'}), 400
+
+        clean_composition = {}
+        total_sum = 0.0
+        for comp_name, comp_val in composition.items():
+            if not isinstance(comp_name, str) or not comp_name.strip():
+                return jsonify({'success': False, 'error': 'Имя компонента должно быть непустой строкой'}), 400
+            clean_name = re.sub(r'''[<>&"'\r\n\t]''', '', comp_name).strip()[:60]
+            if not clean_name:
+                return jsonify({'success': False, 'error': 'Некорректное имя компонента'}), 400
+            try:
+                val = float(comp_val)
+            except (ValueError, TypeError):
+                return jsonify({'success': False, 'error': f'Нечисловая доля для компонента {clean_name}'}), 400
+            if math.isnan(val) or math.isinf(val) or val < 0.0 or val > 100.0:
+                return jsonify({'success': False, 'error': f'Доля {clean_name} вне диапазона 0..100'}), 400
+            clean_composition[clean_name] = round(val, 2)
+            total_sum += val
+
+        if total_sum > 100.5:
+            return jsonify({'success': False, 'error': f'Сумма долей превышает 100% ({total_sum:.1f}%)'}), 400
 
         user_id = session.get('user_id')
-        recipe_name = (data.get('recipe_name') or '').strip() or f"Рецепт {time.strftime('%Y-%m-%d %H:%M')}"
-        predictions = data.get('predictions', {})
-        lab_actuals = data.get('lab_actuals', {})
-        residuals = data.get('residuals', {})
-        notes = data.get('notes', '')
+        raw_name = str(data.get('recipe_name') or '').strip()
+        clean_name = re.sub(r'''[<>&"'\r\n\t]''', '', raw_name).strip()[:120]
+        recipe_name = clean_name or f"Рецепт {time.strftime('%Y-%m-%d %H:%M')}"
+
+        raw_notes = str(data.get('notes') or '').strip()
+        clean_notes = re.sub(r'[<>]', '', raw_notes)[:500]
+
+        predictions = data.get('predictions') if isinstance(data.get('predictions'), dict) else {}
+        lab_actuals = data.get('lab_actuals') if isinstance(data.get('lab_actuals'), dict) else {}
+        residuals = data.get('residuals') if isinstance(data.get('residuals'), dict) else {}
 
         db_path = _get_db_path()
         conn = sqlite3.connect(db_path)
@@ -623,11 +565,11 @@ def api_save_recipe():
         ''', (
             user_id,
             recipe_name,
-            json.dumps(composition, ensure_ascii=False),
+            json.dumps(clean_composition, ensure_ascii=False),
             json.dumps(predictions, ensure_ascii=False),
             json.dumps(lab_actuals, ensure_ascii=False),
             json.dumps(residuals, ensure_ascii=False),
-            notes
+            clean_notes
         ))
         conn.commit()
         recipe_id = cur.lastrowid
@@ -636,7 +578,8 @@ def api_save_recipe():
         return jsonify({
             'success': True,
             'message': 'Рецепт успешно сохранён в серверной базе данных',
-            'recipe_id': recipe_id
+            'recipe_id': recipe_id,
+            'recipe_name': recipe_name
         })
     except Exception as e:
         logger.warning(f"Ошибка сохранения рецепта: {e}")
