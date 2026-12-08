@@ -5,6 +5,7 @@ import logging
 import time
 from app.auth.auth import login_required
 from app.database.database import query_db
+from app.services.charts.figure_layout import figure_caption
 from app.services.gui import (
     generate_graph, generate_plotly_graph, generate_seaborn_plot,
     get_data_statistics, MATPLOTLIB_GRAPHS, PLOTLY_GRAPHS, SEABORN_GRAPHS, VIZ_TYPES
@@ -120,6 +121,9 @@ def create_graph():
             graph_message = ""
             graph_output_type = "matplotlib"
             available_compositions = []
+            figure_title = (title or "").strip() or figure_caption(
+                graph_type, x_param, y_param, z_param if graph_type == "3d_scatter" else None
+            )
 
             if viz_type == 'plotly':
                 graph, graph_message, available_compositions = generate_plotly_graph(
@@ -158,6 +162,7 @@ def create_graph():
                 'message': response_message,
                 'graph': graph,
                 'graph_type': graph_output_type,
+                'figure_title': figure_title,
                 'stats': stats,
                 'available_compositions': available_compositions
             })

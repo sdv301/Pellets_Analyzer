@@ -24,6 +24,11 @@ MAX_AUGMENT_VARIATIONS = int(os.environ.get('ML_MAX_AUGMENT_VARIATIONS', '10'))
 MAX_SYNTHETIC_ROWS_PER_REQUEST = int(os.environ.get('ML_MAX_SYNTHETIC_ROWS_PER_REQUEST', '5000'))
 MAX_MEASURED_ROWS = int(os.environ.get('ML_MAX_MEASURED_ROWS', '50000'))
 MAX_SQLITE_DB_BYTES = int(os.environ.get('ML_MAX_SQLITE_DB_BYTES', str(250 * 1024 * 1024)))
+LEGACY_TRAIN_CLI = 'python scripts/train_legacy.py'
+_TRAINING_DISABLED_MESSAGE = (
+    'Обучение моделей в веб-процессе отключено. '
+    f'Запустите CLI: {LEGACY_TRAIN_CLI}'
+)
 
 
 class CompositionParser:
@@ -204,7 +209,7 @@ class CompositionParser:
 
 
 class PelletPropertyPredictor:
-    def __init__(self, ml_system=None):
+    def __init__(self, ml_system=None, models_dir: str = None):
         self.models = {}
         self.scalers = {}
         self.feature_names = []
@@ -212,7 +217,10 @@ class PelletPropertyPredictor:
         self.training_metrics = {}
         self.parser = CompositionParser()
         self.ml_system = ml_system
-        self.models_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'models')
+        if models_dir:
+            self.models_dir = models_dir
+        else:
+            self.models_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'models')
         if not os.path.exists(self.models_dir):
             os.makedirs(self.models_dir)
         
@@ -740,7 +748,8 @@ class MLCompositionOptimizer:
 
 
 class PelletMLSystem:
-    def __init__(self, db_path: str = None, use_remote: bool = False, **ssh_kwargs):
+    def __init__(self, db_path: str = None, use_remote: bool = False, allow_auto_train: bool = False,
+                 allow_training: bool = False, models_dir: str = None, **ssh_kwargs):
         # По умолчанию БД в папке data/ относительно рабочей директории
         if db_path is None:
             db_path = os.path.join('data', 'pellets_data.db')
@@ -763,20 +772,24 @@ class PelletMLSystem:
         self.use_remote = use_remote
         self.ssh_kwargs = ssh_kwargs
         self._db_connection = None
+        # Веб-процесс создаёт систему с allow_training=False. CLI включает флаг явно.
+        self.allow_training = bool(allow_training or allow_auto_train)
         
         # Подключение к БД
         if use_remote:
             self._connect_remote_db()
         
-        self.predictor = PelletPropertyPredictor(self)
+        self.predictor = PelletPropertyPredictor(self, models_dir=models_dir)
         self.ml_optimizer = MLCompositionOptimizer(self.predictor)
         models_loaded = self.predictor.load_models()
         self.components = self.load_components()
         self.training_data = self.load_training_data()
         
-        # АВТОМАТИЧЕСКАЯ ИНИЦИАЛИЗАЦИЯ МОДЕЛЕЙ ПРИ ПЕРВОМ ЗАПУСКЕ
-        if not models_loaded or not self.predictor.is_trained:
+        # Автообучение при старте только если его явно включили. Веб-процесс этого не делает.
+        if (not models_loaded or not self.predictor.is_trained) and allow_auto_train:
             self._initialize_default_models()
+        elif (not models_loaded or not self.predictor.is_trained) and not self.allow_training:
+            logger.info("ℹ️ ML модели legacy не загружены. Обучение в веб-воркере отключено. Используйте CLI scripts/train_legacy.py.")
     
     def _connect_remote_db(self):
         """Подключается к удалённой БД через SSH-туннель."""
@@ -973,9 +986,14 @@ class PelletMLSystem:
             self.training_data = self.load_training_data()
             return {
                 'success': True,
-                'message': f'Загружено {len(df_clean)} записей из Excel',
+                'message': (
+                    f'Загружено {len(df_clean)} записей из Excel. '
+                    f'Обучение в веб-запросе не запускается. Запустите CLI: {LEGACY_TRAIN_CLI}'
+                ),
                 'records_count': len(df_clean),
-                'columns_loaded': known_cols
+                'columns_loaded': known_cols,
+                'training_started': False,
+                'cli_command': LEGACY_TRAIN_CLI,
             }
         except Exception as e:
             logger.error(f"Ошибка загрузки в БД: {e}", exc_info=True)
@@ -1044,6 +1062,13 @@ class PelletMLSystem:
 
     def train_models(self, target_properties: List[str] = None, algorithm: str = 'xgboost', selected_features: List[str] = None) -> Dict:
         """Обучает ML модели с улучшенной обработкой ошибок"""
+        if not self.allow_training:
+            logger.info("Отказ train_models: обучение разрешено только из CLI (%s)", LEGACY_TRAIN_CLI)
+            return {
+                'success': False,
+                'error': _TRAINING_DISABLED_MESSAGE,
+                'cli_command': LEGACY_TRAIN_CLI,
+            }
         if self.training_data.empty:
             return {'success': False, 'error': 'Нет данных для обучения'}
         if target_properties is None:
@@ -1092,7 +1117,18 @@ class PelletMLSystem:
     def optimize_composition(self, target_property: str, maximize: bool = True, constraints: Dict[str, Tuple[float, float]] = None, available_components: List[str] = None) -> Dict:
         """Оптимизирует состав с логированием и улучшенной обработкой ошибок"""
         logger.info(f"Оптимизация для {target_property}, maximize={maximize}")
-        
+
+        from app.services.ml_v2.switch import model_version
+        if model_version() == "v2":
+            from app.services.ml_v2.optimizer import optimize_composition_v2
+            return optimize_composition_v2(
+                target_property=target_property,
+                maximize=maximize,
+                constraints=constraints,
+                available_components=available_components,
+                db_path=self.db_path,
+            )
+
         if target_property not in self.predictor.models:
             if self.components.empty:
                 return {'success': False, 'error': f'Модель для {target_property} не обучена и нет данных компонентов'}
@@ -1366,12 +1402,15 @@ class PelletMLSystem:
             synthetic_df = pd.DataFrame(synthetic_rows)
             insert_data(self.db_path, "measured_parameters", synthetic_df)
             self.training_data = self.load_training_data()
-            retrain_result = self.train_models()
             return {
                 'success': True,
-                'message': f'База успешно масштабирована (+{len(synthetic_df)} образцов)',
+                'message': (
+                    f'База успешно масштабирована (+{len(synthetic_df)} образцов). '
+                    f'Обучение в веб-запросе не запускается. Запустите CLI: {LEGACY_TRAIN_CLI}'
+                ),
                 'added_count': len(synthetic_df),
-                'retrain_status': retrain_result,
+                'training_started': False,
+                'cli_command': LEGACY_TRAIN_CLI,
                 'limits': {
                     'max_variations_per_sample': MAX_AUGMENT_VARIATIONS,
                     'max_synthetic_rows_per_request': MAX_SYNTHETIC_ROWS_PER_REQUEST,
@@ -1383,7 +1422,7 @@ class PelletMLSystem:
 
 
 _ml_system = None
-def get_ml_system(use_remote: bool = False, **ssh_kwargs):
+def get_ml_system(use_remote: bool = False, allow_auto_train: bool = False, **ssh_kwargs):
     """
     Получение ML-системы с поддержкой удалённой БД.
     
@@ -1424,9 +1463,9 @@ def get_ml_system(use_remote: bool = False, **ssh_kwargs):
     
     if _ml_system is None:
         if use_remote:
-            _ml_system = PelletMLSystem(use_remote=True, **ssh_kwargs)
+            _ml_system = PelletMLSystem(use_remote=True, allow_auto_train=allow_auto_train, **ssh_kwargs)
         else:
-            _ml_system = PelletMLSystem()
+            _ml_system = PelletMLSystem(allow_auto_train=allow_auto_train)
     
     return _ml_system
 
