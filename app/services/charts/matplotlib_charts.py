@@ -9,7 +9,8 @@ import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation
 import seaborn as sns
 
-from app.services.charts.palette import PARAM_NAMES, get_param_display_name, apply_theme, COLOR_PALETTE
+from app.services.charts.figure_layout import axis_label as get_param_display_name
+from app.services.charts.palette import PARAM_NAMES, apply_theme, COLOR_PALETTE
 from app.services.charts.registry import ChartRegistry
 
 

@@ -204,7 +204,10 @@
                 <div class="card bank-card h-100 shadow-sm">
                     <div
                         class="card-header bg-white border-bottom py-3 d-flex justify-content-between align-items-center">
-                        <h5 class="mb-0 text-dark"><i class="fas fa-chart-area text-primary me-2"></i>Визуализация</h5>
+                        <div class="d-flex flex-column min-w-0 me-2">
+                            <h5 class="mb-0 text-dark text-nowrap"><i class="fas fa-chart-area text-primary me-2"></i>Визуализация</h5>
+                            <span id="graphCardTitle" class="text-xs text-muted text-truncate"></span>
+                        </div>
                         <div class="btn-group" id="graphControls" style="display: none;">
                             <button class="btn btn-sm btn-outline-primary" id="downloadGraphBtn">
                                 <i class="fas fa-download me-1"></i>Скачать
@@ -297,15 +300,11 @@
 
                 <!-- Статистика -->
                 <div class="card bank-card flex-grow-1 overflow-hidden results-panel">
-                    <div class="card-header bg-transparent border-bottom py-2 d-flex justify-content-between align-items-center">
-                        <h6 class="mb-0 text-body"><i class="fas fa-calculator text-primary me-2"></i>Статистика выборки</h6>
-                        <div class="d-flex gap-1">
-                            <button class="btn btn-sm btn-outline-primary" id="toggleSidebarMiniBtn">
-                                Мини-режим
-                            </button>
-                            <button class="btn btn-sm btn-outline-secondary" id="toggleStatsTableBtn">
-                                Показать таблицу
-                            </button>
+                    <div class="card-header bg-transparent border-bottom py-2 d-flex flex-column gap-2">
+                        <h6 class="mb-0 text-body text-nowrap"><i class="fas fa-calculator text-primary me-2"></i>Статистика</h6>
+                        <div class="d-flex gap-2">
+                            <button class="btn btn-sm btn-outline-primary text-nowrap flex-fill mb-0" id="toggleSidebarMiniBtn">Мини-режим</button>
+                            <button class="btn btn-sm btn-outline-secondary text-nowrap flex-fill mb-0" id="toggleStatsTableBtn">Таблица</button>
                         </div>
                     </div>
                     <div class="card-body p-0 custom-scrollbar" style="overflow-y: auto;">
@@ -1024,6 +1023,27 @@
         height: auto !important;
     }
 
+    #create-graph-page #section-3.scroll-section {
+        align-items: stretch !important;
+        justify-content: flex-start !important;
+        padding: 8px 12px 16px !important;
+    }
+
+    #create-graph-page #section-3 > .row {
+        width: 100%;
+        min-height: 560px;
+        align-items: stretch;
+    }
+
+    #create-graph-page #graphArea,
+    #create-graph-page #dynamicGraphContainer,
+    #create-graph-page #dynamicGraphContainer .js-plotly-plot,
+    #create-graph-page #dynamicGraphContainer .plotly {
+        width: 100% !important;
+        height: 100% !important;
+        min-height: 640px;
+    }
+
     #create-graph-page .graph-step-card {
         max-width: min(800px, 100%) !important;
         padding: clamp(1rem, 2.5vw, 2.4rem) !important;
@@ -1588,13 +1608,14 @@
                 fullscreenBtn.innerHTML = '<i class="fas fa-compress me-1"></i>Выйти';
             }
             setTimeout(() => {
+                const host = document.fullscreenElement || document.getElementById('graphArea');
                 const plotlyGraphs = document.querySelectorAll('.js-plotly-plot');
                 plotlyGraphs.forEach(graph => {
-                    if (typeof Plotly !== 'undefined') {
-                        Plotly.Plots.resize(graph);
-                    }
+                    if (typeof Plotly === 'undefined') return;
+                    const height = Math.max((host && host.clientHeight) || 0, 540) - 72;
+                    Plotly.relayout(graph, {height: height, autosize: true});
+                    Plotly.Plots.resize(graph);
                 });
-                console.log('✅ Размер Plotly обновлен после входа в полноэкранный режим');
             }, 150);
         }
     }
@@ -1689,6 +1710,8 @@
             console.log('✅ Ответ сервера получен:', data);
 
             if (data.success) {
+                const cardTitle = document.getElementById('graphCardTitle');
+                if (cardTitle) cardTitle.textContent = data.figure_title || '';
                 // ОБНОВЛЕНИЕ: Сохраняем доступные составы
                 if (data.available_compositions) {
                     updateCompositionControls(data.available_compositions);
@@ -1835,19 +1858,28 @@
 
         const target = document.createElement('div');
         target.id = `plotly-${Date.now()}`;
+        const area = document.getElementById('graphArea');
+        const plotHeight = Math.max((area && area.clientHeight) || 0, 640);
         target.style.width = '100%';
-        target.style.height = '100%';
-        target.style.minHeight = '450px';
+        target.style.height = plotHeight + 'px';
+        target.style.minHeight = plotHeight + 'px';
         container.appendChild(target);
 
         let parsed = graphData;
         if (typeof graphData === 'string') {
             parsed = JSON.parse(graphData);
         }
-        Plotly.newPlot(target, parsed.data || [], parsed.layout || {}, {
+        const layout = parsed.layout || {};
+        delete layout.title;
+        layout.height = plotHeight;
+        delete layout.width;
+        layout.autosize = true;
+        layout.margin = Object.assign({ l: 56, r: 12, t: 28, b: 48 }, layout.margin || {});
+        Plotly.newPlot(target, parsed.data || [], layout, {
             responsive: true,
             displayModeBar: true,
-            displaylogo: false
+            displaylogo: false,
+            modeBarButtonsToRemove: ['lasso2d', 'select2d']
         });
         forcePlotlyResize();
     }
@@ -2102,6 +2134,18 @@
         }
     }
 
+    const PARAM_AXIS = {
+        ad: 'Зольность, %', q: 'Теплота, МДж/кг', density: 'Плотность, кг/м³',
+        kf: 'Ударопрочность, %', kt: 'Вибростойкость, %', h: 'Гигроскопичность, %',
+        mass_loss: 'Потеря массы, %', tign: 'Зажигание, °C', tb: 'Выгорание, °C',
+        co2: 'CO2, %', co: 'CO, %', so2: 'SO2, ppm', nox: 'NOx, ppm',
+        war: 'Влажность, %', vd: 'Летучие, %', cd: 'Углерод, %', hd: 'Водород, %',
+        nd: 'Азот, %', sd: 'Сера, %', od: 'Кислород, %'
+    };
+    function paramLabel(code) {
+        return PARAM_AXIS[code] || code;
+    }
+
     function updateStatistics(stats) {
         const statsContainer = document.getElementById('dataStats');
         const keyParams = ['cd', 'nd', 'sd', 'hd', 'od', 'vd', 'ad', 'war'];
@@ -2120,9 +2164,9 @@
             const highlightedStats = orderedEntries.filter(([param]) => keyParams.includes(param)).slice(0, 8);
             let html = `
             <div class="p-3 border-bottom bg-light-subtle">
-                <div class="d-flex justify-content-between align-items-center mb-2">
-                    <small class="text-muted fw-semibold">Ключевые показатели состава</small>
-                    <small class="text-muted">${orderedEntries.length} параметров</small>
+                <div class="d-flex justify-content-between align-items-baseline gap-2 mb-2">
+                    <small class="text-muted fw-semibold text-nowrap">Ключевые показатели</small>
+                    <small class="text-muted text-nowrap">${orderedEntries.length}</small>
                 </div>
                 <div class="sidebar-key-stats">
         `;
@@ -2131,7 +2175,7 @@
                 const value = values.mean !== null ? values.mean.toFixed(2) : 'N/A';
                 html += `
                     <div class="sidebar-key-stat" title="${param}">
-                        <div class="stat-label">${param}</div>
+                        <div class="stat-label">${paramLabel(param)}</div>
                         <div class="stat-value">${value}</div>
                     </div>
                 `;

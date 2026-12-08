@@ -573,26 +573,18 @@ def api_save_recipe():
 
         db_path = _get_db_path()
         known = _component_catalog(db_path)
-        clean_composition = {}
-        total_sum = 0.0
-        for comp_name, comp_val in composition.items():
-            if not isinstance(comp_name, str) or not comp_name.strip():
-                return jsonify({'success': False, 'error': 'Имя компонента должно быть непустой строкой'}), 400
-            clean_name = comp_name.strip()
-            rejected = _reject_component_name(clean_name, known)
-            if rejected:
-                return rejected
-            try:
-                val = float(comp_val)
-            except (ValueError, TypeError):
-                return jsonify({'success': False, 'error': f'Нечисловая доля для компонента {clean_name}'}), 400
-            if math.isnan(val) or math.isinf(val) or val < 0.0 or val > 100.0:
-                return jsonify({'success': False, 'error': f'Доля {clean_name} вне диапазона 0..100'}), 400
-            clean_composition[clean_name] = round(val, 2)
-            total_sum += val
-
-        if total_sum > 100.5:
-            return jsonify({'success': False, 'error': f'Сумма долей превышает 100% ({total_sum:.1f}%)'}), 400
+        from app.services.ml_v2.switch import model_version as current_model_version
+        from app.services.recipe_schema import RecipeError, normalize_recipe
+        try:
+            document = normalize_recipe(
+                data,
+                known_names=known or None,
+                model_version=data.get("model_version") or current_model_version(),
+                author_id=session.get("user_id"),
+            )
+        except RecipeError as exc:
+            return jsonify({'success': False, 'error': str(exc)}), 400
+        clean_composition = document["composition"]
 
         user_id = session.get('user_id')
         raw_name = str(data.get('recipe_name') or '').strip()
@@ -601,24 +593,28 @@ def api_save_recipe():
 
         raw_notes = str(data.get('notes') or '').strip()
         clean_notes = re.sub(r'[<>]', '', raw_notes)[:500]
-
-        predictions = data.get('predictions') if isinstance(data.get('predictions'), dict) else {}
-        lab_actuals = data.get('lab_actuals') if isinstance(data.get('lab_actuals'), dict) else {}
-        residuals = data.get('residuals') if isinstance(data.get('residuals'), dict) else {}
+        document["name"] = recipe_name
+        document["notes"] = clean_notes
 
         conn = sqlite3.connect(db_path)
         cur = conn.cursor()
         cur.execute('''
-            INSERT INTO saved_recipes (user_id, recipe_name, composition_json, predictions_json, lab_actuals_json, residuals_json, notes)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO saved_recipes (
+                user_id, recipe_name, composition_json, predictions_json, lab_actuals_json,
+                residuals_json, notes, schema_version, model_version, target_property
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ''', (
             user_id,
             recipe_name,
-            json.dumps(clean_composition, ensure_ascii=False),
-            json.dumps(predictions, ensure_ascii=False),
-            json.dumps(lab_actuals, ensure_ascii=False),
-            json.dumps(residuals, ensure_ascii=False),
-            clean_notes
+            json.dumps(document, ensure_ascii=False),
+            json.dumps(document["predictions"], ensure_ascii=False),
+            json.dumps(document["lab_actuals"], ensure_ascii=False),
+            json.dumps(document["residuals"], ensure_ascii=False),
+            clean_notes,
+            document["schema_version"],
+            document.get("model_version"),
+            document.get("target_property"),
         ))
         conn.commit()
         recipe_id = cur.lastrowid
@@ -628,7 +624,11 @@ def api_save_recipe():
             'success': True,
             'message': 'Рецепт успешно сохранён в серверной базе данных',
             'recipe_id': recipe_id,
-            'recipe_name': recipe_name
+            'recipe_name': recipe_name,
+            'schema_version': document["schema_version"],
+            'model_version': document.get("model_version"),
+            'components': document["components"],
+            'composition': document["composition"],
         })
     except Exception as e:
         logger.warning(f"Ошибка сохранения рецепта: {e}")
@@ -664,11 +664,21 @@ def api_get_saved_recipes():
             ''', (user_id,))
 
         rows = []
+        from app.services.recipe_schema import RecipeError, parse_stored_composition
         for r in cur.fetchall():
+            try:
+                document = parse_stored_composition(r['composition_json'] or '{}')
+            except RecipeError:
+                document = {'schema_version': 1, 'components': [], 'composition': {}, 'model_version': None, 'target_property': None}
+            keys = set(r.keys())
             rows.append({
                 'id': r['id'],
                 'recipe_name': r['recipe_name'],
-                'composition': json.loads(r['composition_json'] or '{}'),
+                'schema_version': r['schema_version'] if 'schema_version' in keys and r['schema_version'] else document.get('schema_version'),
+                'model_version': (r['model_version'] if 'model_version' in keys else None) or document.get('model_version'),
+                'target_property': (r['target_property'] if 'target_property' in keys else None) or document.get('target_property'),
+                'components': document.get('components') or [],
+                'composition': document.get('composition') or {},
                 'predictions': json.loads(r['predictions_json'] or '{}'),
                 'lab_actuals': json.loads(r['lab_actuals_json'] or '{}'),
                 'residuals': json.loads(r['residuals_json'] or '{}'),

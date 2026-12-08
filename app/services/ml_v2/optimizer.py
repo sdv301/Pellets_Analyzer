@@ -312,8 +312,17 @@ def optimize_composition_v2(
         f"Ожидаемое значение: {optimal_value:.2f}{domain_tag}."
     )
 
+    components = [
+        {"name": name, "share_pct": round(float(share), 2)}
+        for name, share in sorted(raw_comp.items(), key=lambda item: (-item[1], item[0]))
+        if share > 0
+    ]
     result = {
         "success": True,
+        "schema_version": 1,
+        "model_version": "v2",
+        "target_property": resolved_prop,
+        "components": components,
         "optimal_composition": raw_comp,
         "optimal_value": optimal_value,
         "std": round(float(final_contract.get("std", 0.0) or 0.0), 3),

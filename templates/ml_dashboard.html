@@ -1234,6 +1234,7 @@
                 }
 
                 html += `</div>
+                                <button type="button" class="btn btn-sm btn-outline-primary mt-3 mb-0" id="applyOptimizedRecipe">В ползунки</button>
                             </div>
                         </div>`;
 
@@ -1243,6 +1244,16 @@
 
                 html += `</div></div>`;
                 resDiv.innerHTML = html;
+                const applyOptimized = document.getElementById('applyOptimizedRecipe');
+                if (applyOptimized) {
+                    applyOptimized.addEventListener('click', () => {
+                        const recipe = data.components
+                            ? Object.fromEntries(data.components.map(item => [item.name, item.share_pct]))
+                            : (data.optimal_composition || {});
+                        applyCompositionToSliders(recipe);
+                        goToTab('step4-sandbox');
+                    });
+                }
             } else {
                 resDiv.innerHTML = `<div class="alert alert-danger border-0">${data.error}</div>`;
             }

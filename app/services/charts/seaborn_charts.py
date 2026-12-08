@@ -10,9 +10,9 @@ import numpy as np
 import pandas as pd
 import seaborn as sns
 
+from app.services.charts.figure_layout import axis_label as get_param_display_name
 from app.services.charts.palette import (
     COLOR_PALETTE,
-    get_param_display_name,
     get_seaborn_style,
 )
 from app.services.charts.registry import ChartRegistry

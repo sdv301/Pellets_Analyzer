@@ -487,6 +487,13 @@ def check_and_migrate_db(db_path):
     cursor.execute('CREATE INDEX IF NOT EXISTS idx_shadow_property ON ml_shadow_logs(target_property)')
     cursor.execute('CREATE INDEX IF NOT EXISTS idx_shadow_timestamp ON ml_shadow_logs(timestamp)')
     cursor.execute('CREATE INDEX IF NOT EXISTS idx_measured_source ON measured_parameters(source)')
+    try:
+        from app.services.recipe_schema import migrate_saved_recipes
+        migrated = migrate_saved_recipes(conn)
+        if migrated:
+            print(f"🔧 Миграция: обновлено рецептов до схемы 1: {migrated}")
+    except Exception as exc:
+        print(f"⚠️ Миграция рецептов пропущена: {exc}")
     cursor.execute('CREATE INDEX IF NOT EXISTS idx_measured_questionable ON measured_parameters(is_questionable)')
             
     conn.commit()

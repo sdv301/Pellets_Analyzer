@@ -8,6 +8,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import plotly.io as pio
 
+from app.services.charts.figure_layout import finalize_figure
 from app.services.charts.palette import (
     COLOR_PALETTE,
     get_param_display_name,
@@ -175,8 +176,7 @@ def _build_3d(df, x, y, ctx):
         avail = [c for c in num_cols if c not in (x, y)]
         z = avail[0] if avail else x
     color = 'composition' if 'composition' in df.columns else None
-    title = ctx.get('title') or "3D Scatter"
-    return px.scatter_3d(df, x=x, y=y, z=z, color=color, title=title, template=ctx['template'])
+    return px.scatter_3d(df, x=x, y=y, z=z, color=color, template=ctx['template'])
 
 
 @ChartRegistry.register('plotly', 'contour')
@@ -271,23 +271,7 @@ def generate_plotly_graph(
         if fig is None:
             return None, "Недостаточно числовых данных для построения графика", available_compositions
         
-        trace_count = len(getattr(fig, "data", []) or [])
-        # Длинная легенда по каждому составу сжимает поле графика.
-        # Составы и так перечислены в боковой панели.
-        show_legend = 0 < trace_count <= 12
-        fig.update_layout(
-            autosize=True,
-            margin=dict(l=60, r=24, t=56, b=56),
-            showlegend=show_legend,
-            legend=dict(
-                orientation="h",
-                yanchor="top",
-                y=-0.18,
-                xanchor="center",
-                x=0.5,
-            ),
-        )
-        
+        finalize_figure(fig, x=x_param, y=y_param, z=ctx.get("z"))
         graph_json = pio.to_json(fig, validate=False, pretty=False)
         return graph_json, f"{graph_type.capitalize()} график создан успешно", available_compositions
         
