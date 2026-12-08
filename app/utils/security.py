@@ -234,7 +234,35 @@ def add_security_headers(response):
     
     # Удаление заголовка сервера
     response.headers.pop('Server', None)
-    
+
+    return _gzip_if_useful(response)
+
+
+def _gzip_if_useful(response):
+    """Сжимает текстовые ответы, если клиент просит gzip и выигрыш заметен."""
+    import gzip
+    from flask import request
+
+    if getattr(response, 'direct_passthrough', False) or response.status_code >= 300:
+        return response
+    if response.headers.get('Content-Encoding'):
+        return response
+    if 'gzip' not in (request.headers.get('Accept-Encoding') or '').lower():
+        return response
+    content_type = response.headers.get('Content-Type', '')
+    if not any(token in content_type for token in ('text/', 'application/json', 'application/javascript', 'image/svg')):
+        return response
+    payload = response.get_data()
+    if len(payload) < 800:
+        return response
+    compressed = gzip.compress(payload, compresslevel=5)
+    if len(compressed) >= len(payload) - 64:
+        return response
+    response.set_data(compressed)
+    response.headers['Content-Encoding'] = 'gzip'
+    response.headers['Content-Length'] = str(len(compressed))
+    vary = response.headers.get('Vary')
+    response.headers['Vary'] = 'Accept-Encoding' if not vary else f'{vary}, Accept-Encoding'
     return response
 
 

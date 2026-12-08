@@ -200,6 +200,9 @@ def test_operator_dashboard_clean_of_train_cta(anon, monkeypatch):
     assert "quickTrainSandbox" not in html
     assert "Обучить ИИ автоматически" not in html
     assert "Мои ML модели" not in html
+    assert 'id="augmentBtn"' not in html
+    assert 'id="loadExcelBtn"' not in html
+    assert "Подобрать состав" in html
 
 
 def test_operator_gated_from_admin_ml_routes(anon):

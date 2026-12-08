@@ -91,8 +91,28 @@ class V2Predictor:
     def predict_contract(self, composition, target_property: str) -> Optional[dict]:
         pellet_ml = require_lab()
         target_property = pellet_ml.properties.resolve_property_id(target_property)
+        one = self.predict_property(composition, target_property)
+        if one is not None:
+            return one
         contracts = self.predict_all(composition)
         return contracts.get(target_property)
+
+    def predict_property(self, composition, target_property: str) -> Optional[dict]:
+        """Прогноз одного свойства без прогона остальных моделей артефакта."""
+        if not self.is_loaded and not self.load():
+            return None
+        pellet_ml = require_lab()
+        target_property = pellet_ml.properties.resolve_property_id(target_property)
+        spec = (self.loaded.bundle.get("models") or {}).get(target_property)
+        if not spec:
+            return None
+        from pellet_ml.domain import assess
+        from pellet_ml.runtime import _as_composition, _predict_one
+
+        parsed = _as_composition(composition)
+        matrix = self.loaded.domain.get("matrix")
+        domain = self.loaded.domain if matrix is not None and len(matrix) else None
+        return _predict_one(parsed, spec, assess(parsed, domain))
 
 
 def get_predictor() -> V2Predictor:

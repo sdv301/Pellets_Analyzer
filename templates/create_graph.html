@@ -2310,8 +2310,8 @@
         const matplotlibImage = dynamicContainer.querySelector('img');
 
         if (plotlyGraph && typeof Plotly !== 'undefined') {
-            // Для Plotly графиков
-            handlePlotlyFullscreen(plotlyGraph);
+            const fullscreenHost = document.getElementById('graphArea')?.closest('.card') || plotlyGraph;
+            handlePlotlyFullscreen(fullscreenHost, plotlyGraph);
         } else if (matplotlibImage) {
             // Для matplotlib графиков
             handleImageFullscreen(matplotlibImage);
@@ -2321,21 +2321,20 @@
         }
     }
 
-    function handlePlotlyFullscreen(plotlyGraph) {
+    function handlePlotlyFullscreen(host, plotlyGraph) {
+        const target = host || plotlyGraph;
         if (!document.fullscreenElement) {
-            // Вход в полноэкранный режим
-            if (plotlyGraph.requestFullscreen) {
-                plotlyGraph.requestFullscreen();
-            } else if (plotlyGraph.webkitRequestFullscreen) {
-                plotlyGraph.webkitRequestFullscreen();
-            } else if (plotlyGraph.msRequestFullscreen) {
-                plotlyGraph.msRequestFullscreen();
+            if (target.requestFullscreen) {
+                target.requestFullscreen();
+            } else if (target.webkitRequestFullscreen) {
+                target.webkitRequestFullscreen();
+            } else if (target.msRequestFullscreen) {
+                target.msRequestFullscreen();
             }
 
-            // Обновляем размер Plotly после входа в полноэкранный режим
             setTimeout(() => {
-                Plotly.Plots.resize(plotlyGraph);
-                showMessage('Полноэкранный режим активирован. Нажмите ESC для выхода.', 'info');
+                if (plotlyGraph) Plotly.Plots.resize(plotlyGraph);
+                showMessage('Полноэкранный режим активирован. Кнопка «Выйти» или ESC.', 'info');
             }, 300);
 
         } else {
@@ -2464,8 +2463,7 @@
             });
         }
 
-        // Автоматическое скрытие для информационных сообщений
-        if (type === 'info' && duration > 0) {
+        if (duration > 0 && type !== 'danger') {
             setTimeout(() => {
                 if (alert.isConnected && alert.parentNode) {
                     alert.remove();
@@ -2752,7 +2750,7 @@
         });
 
         updateCompositionsCounter();
-        showMessage('Все составы выбраны. Нажмите "Создать график" для обновления.', 'info', 4000);
+        updateGraphWithSelectedCompositions();
     }
 
     function deselectAllCompositions() {

@@ -135,10 +135,14 @@ VIZ_TYPES = [
 
 
 def get_param_display_name(param):
-    """Возвращает отображаемое имя параметра с единицей измерения"""
+    """Возвращает отображаемое имя параметра. Единица не дублируется, если она уже в названии."""
     name = PARAM_NAMES.get(param, param.capitalize())
     unit = PARAM_UNITS.get(param, '')
-    return f"{name} ({unit})" if unit else name
+    folded = name.replace('³', '3').replace('²', '2').casefold()
+    unit_folded = unit.replace('³', '3').replace('²', '2').casefold()
+    if unit and unit_folded not in folded:
+        return f"{name} ({unit})"
+    return name
 
 
 def get_param_description(graph_type, param_type):

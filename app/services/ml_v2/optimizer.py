@@ -245,7 +245,7 @@ def optimize_composition_v2(
             if cand[i] > 0.01
         }
         try:
-            contract = predictor.predict_contract(comp_dict, resolved_prop)
+            contract = predictor.predict_property(comp_dict, resolved_prop)
         except Exception as exc:
             logger.debug("Candidate predict failed: %s", exc)
             continue

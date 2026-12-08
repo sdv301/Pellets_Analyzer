@@ -1,6 +1,7 @@
 # app/routes/main.py — Основные роуты (dashboard, upload, search, tables)
 import os
 import json
+import re
 import pandas as pd
 from flask import Blueprint, render_template, request, jsonify, session, flash, redirect, url_for
 from app.auth.auth import login_required
@@ -51,7 +52,29 @@ def _to_preview_html(df: pd.DataFrame, max_rows=20, max_cols=_HTML_PREVIEW_MAX_C
     if df is None or df.empty:
         return ''
     compact = _compact_dataframe(df, max_rows=max_rows, max_cols=max_cols)
-    return compact.to_html(classes='table table-striped table-sm', index=False)
+    compact = compact.where(pd.notna(compact), '')
+    return compact.to_html(classes='table table-striped table-sm', index=False, na_rep='')
+
+
+_COMPONENT_SHARE_RE = re.compile(r'(\d+(?:\.\d+)?)%\s*([^%,+]+?)(?=\s*[,+%]|$)')
+
+
+def component_mention_counts(compositions) -> list:
+    """Считает упоминания сырья по долям «N% имя», а не по первому слову строки."""
+    from collections import Counter
+    counts = Counter()
+    labels = {}
+    for text in compositions:
+        matches = _COMPONENT_SHARE_RE.findall(str(text))
+        for _share, name in matches:
+            cleaned = re.sub(r'\s+', ' ', name.strip(" .:;\"'").replace('_', ' ')).strip()
+            if not cleaned:
+                continue
+            key = cleaned.casefold()
+            labels.setdefault(key, cleaned[:1].upper() + cleaned[1:])
+            counts[key] += 1
+    ranked = counts.most_common(7)
+    return [(labels[key], count) for key, count in ranked]
 
 
 def _store_session_preview(key: str, df: pd.DataFrame):
@@ -132,15 +155,7 @@ def dashboard():
         )
         if not measured_preview.empty and 'composition' in measured_preview.columns:
             raw_compositions = measured_preview['composition'].astype(str).tolist()
-            parsed_components = []
-            for comp in raw_compositions:
-                base_comp = comp.split(' ')[0].split('_')[0].strip(',.-')
-                if base_comp:
-                    parsed_components.append(base_comp)
-
-            from collections import Counter
-            comp_counts = Counter(parsed_components)
-            top_comps = comp_counts.most_common(7)
+            top_comps = component_mention_counts(raw_compositions)
             chart_labels = [item[0] for item in top_comps]
             chart_data = [item[1] for item in top_comps]
 
@@ -708,6 +723,11 @@ def economics():
 
 @main_bp.route('/<path:path>.map')
 def ignore_map_files(path):
+    return '', 204
+
+
+@main_bp.route('/favicon.ico')
+def favicon():
     return '', 204
 
 

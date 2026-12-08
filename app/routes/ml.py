@@ -530,6 +530,16 @@ def _component_catalog(db_path: str) -> set:
                 if row and isinstance(row[0], str) and row[0].strip():
                     names.add(row[0].strip())
         conn.close()
+        try:
+            from app.services.ml_v2.switch import model_version
+            if model_version() == "v2":
+                from app.services.ml_v2.predictor import get_predictor
+                manifest = get_predictor().manifest or {}
+                for name in manifest.get("components") or []:
+                    if isinstance(name, str) and name.strip():
+                        names.add(name.strip())
+        except Exception as exc:
+            logger.debug("Каталог v2 недоступен при сохранении рецепта: %s", exc)
     except Exception as exc:
         logger.warning("Не удалось прочитать каталог компонентов: %s", exc)
     return names

@@ -310,33 +310,48 @@
         }
 
         // Кнопки управления
-        document.getElementById('helpBtn').addEventListener('click', () => {
-            const modalElement = document.getElementById('helpModal');
-            const modal = bootstrap.Modal.getInstance(modalElement) || new bootstrap.Modal(modalElement);
-            modal.show();
+        const helpBtn = document.getElementById('helpBtn');
+        if (helpBtn) {
+            helpBtn.addEventListener('click', () => {
+                const modalElement = document.getElementById('helpModal');
+                if (!modalElement || typeof bootstrap === 'undefined') return;
+                const modal = bootstrap.Modal.getInstance(modalElement) || new bootstrap.Modal(modalElement);
+                modal.show();
+            });
+        }
+
+        const addCompositionBtn = document.getElementById('addComposition');
+        if (addCompositionBtn) addCompositionBtn.addEventListener('click', addCompositionSelector);
+        const differenceThreshold = document.getElementById('differenceThreshold');
+        if (differenceThreshold) {
+            differenceThreshold.addEventListener('input', function () {
+                const thresholdValue = document.getElementById('thresholdValue');
+                if (thresholdValue) thresholdValue.textContent = this.value + '%';
+            });
+        }
+
+        const exportBindings = [
+            ['exportTable', exportToExcel],
+            ['exportCharts', exportChartsAsImage],
+            ['exportFullReport', generateFullReport],
+            ['exportData', exportToCSV],
+        ];
+        exportBindings.forEach(([id, handler]) => {
+            const element = document.getElementById(id);
+            if (element) element.addEventListener('click', handler);
         });
-
-
-        document.getElementById('addComposition').addEventListener('click', addCompositionSelector);
-        document.getElementById('differenceThreshold').addEventListener('input', function () {
-            document.getElementById('thresholdValue').textContent = this.value + '%';
+        ['saveComparison', 'clearHistory', 'toggleCharts'].forEach((id, index) => {
+            const element = document.getElementById(id);
+            const handlers = [saveComparisonToHistory, clearHistory, toggleChartsView];
+            if (element) element.addEventListener('click', handlers[index]);
         });
-
-        // Кнопки экспорта
-        document.getElementById('exportTable').addEventListener('click', exportToExcel);
-        document.getElementById('exportCharts').addEventListener('click', exportChartsAsImage);
-        document.getElementById('exportFullReport').addEventListener('click', generateFullReport);
-        document.getElementById('exportData').addEventListener('click', exportToCSV);
-        document.getElementById('saveComparison').addEventListener('click', saveComparisonToHistory);
-        document.getElementById('clearHistory').addEventListener('click', clearHistory);
-
-        // Переключение видов
-        document.getElementById('toggleCharts').addEventListener('click', toggleChartsView);
     }
 
     function generateQuickSelectionButtons() {
         const container = document.getElementById('quickSelectionButtons');
-        const compositions = Array.from(document.getElementById('comp1').options)
+        const comp1 = document.getElementById('comp1');
+        if (!container || !comp1) return;
+        const compositions = Array.from(comp1.options)
             .map(opt => opt.value)
             .filter(val => val);
 

@@ -177,6 +177,7 @@ def init_auth_tables(db_path: str = 'pellets_data.db'):
         ('user', 'Обычный пользователь'),
         ('admin', 'Администратор системы'),
         ('moderator', 'Модератор'),
+        ('operator', 'Оператор производства'),
     ]
     for role_name, role_desc in default_roles:
         cursor.execute(

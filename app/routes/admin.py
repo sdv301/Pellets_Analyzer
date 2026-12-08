@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 admin_bp = Blueprint('admin', __name__)
 
 _db_path = 'pellets_data.db'
-_ALLOWED_ROLE_NAMES = {'user', 'moderator', 'admin'}
+_ALLOWED_ROLE_NAMES = {'user', 'moderator', 'admin', 'operator'}
 
 
 def _get_model_status() -> dict:

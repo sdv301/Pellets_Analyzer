@@ -24,6 +24,9 @@ def test_dockerfile_normalizes_entrypoint_crlf():
     content = dockerfile_path.read_text(encoding="utf-8")
     assert "sed -i 's/\\r$//' /entrypoint.sh" in content or 'sed -i "s/\\r$//" /entrypoint.sh' in content
     assert 'ENTRYPOINT ["/entrypoint.sh"]' in content
+    runtime = content.split("FROM ", 2)[-1]
+    assert "gcc" not in runtime
+    assert "g++" not in runtime
 
 
 def test_gitattributes_enforces_lf_for_shell_scripts():

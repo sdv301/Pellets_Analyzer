@@ -89,7 +89,7 @@ def create_app(config=None):
     app.config['PERMANENT_SESSION_LIFETIME'] = int(os.getenv('PERMANENT_SESSION_LIFETIME', 7 * 24 * 3600))
     # Флаг AstroWind UI v2 (Фаза E)
     app.config['UI_V2'] = os.getenv('UI_V2', '0').lower() in ('1', 'true', 'yes')
-    default_static_cache_age = int(os.getenv('STATIC_CACHE_MAX_AGE', '3600'))
+    default_static_cache_age = int(os.getenv('STATIC_CACHE_MAX_AGE', '604800'))
     app.config['TEMPLATES_AUTO_RELOAD'] = False
     app.config['SEND_FILE_MAX_AGE_DEFAULT'] = default_static_cache_age
     app.config['SESSION_REFRESH_EACH_REQUEST'] = False

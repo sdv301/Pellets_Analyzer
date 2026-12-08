@@ -150,6 +150,8 @@
                         <i class="fas fa-shield-alt"></i> Администратор
                     {% elif current_user.role_name == 'moderator' %}
                         <i class="fas fa-user-check"></i> Модератор
+                    {% elif current_user.role_name == 'operator' %}
+                        <i class="fas fa-user"></i> Оператор
                     {% else %}
                         <i class="fas fa-user"></i> Пользователь
                     {% endif %}

@@ -464,8 +464,8 @@ function initMainChart() {
     if (!canvas) return;
 
     // Безопасное получение данных из Jinja (без избыточного JSON.parse)
-    const chartLabels = {{ chart_labels | default([]) | tojson }};
-    const chartData = {{ chart_data | default([]) | tojson }};
+    let chartLabels = {{ chart_labels | default([]) | tojson }};
+    let chartData = {{ chart_data | default([]) | tojson }};
 
     const hasData = chartLabels && chartLabels.length > 0 && chartLabels[0] !== 'Нет данных';
     const badge = document.getElementById('chartBadge');
