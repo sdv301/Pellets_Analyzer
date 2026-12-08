@@ -230,11 +230,29 @@ def test_saved_recipes_api(authed):
     assert get_res.get_json()["recipes"][0]["recipe_name"] == "Тестовый рецепт"
 
 
+def _seed_components(client, names):
+    import sqlite3
+    from app.routes.ml import _get_db_path
+
+    with client.application.app_context():
+        db_path = _get_db_path()
+    conn = sqlite3.connect(db_path)
+    for name in names:
+        conn.execute("INSERT OR REPLACE INTO components (component) VALUES (?)", (name,))
+    conn.commit()
+    conn.close()
+
+
 def test_saved_recipes_xss_and_input_validation(authed):
-    # 1. Попытка сохранить XSS payload в имени и составе
+    # Имена компонентов сохраняются как есть (включая & и кавычки) и должны
+    # совпадать с подписями ползунков. XSS в свободном тексте имени рецепта
+    # по-прежнему не сохраняется сырой разметкой; вывод в UI идёт через textContent.
+    special = 'Жмых & "рапс"'
+    _seed_components(authed, [special, "Ель", "Сосна"])
+
     xss_payload = "<script>alert(1)</script><img src=x onerror=alert('xss')>Особый рецепт"
     res = authed.post("/api/ml/save_recipe", json={
-        "composition": {"<script>Сосна</script>": 60, "Ель": 40},
+        "composition": {special: 60, "Ель": 40},
         "recipe_name": xss_payload,
         "notes": "<b onclick=evil()>Важная заметка</b>"
     })
@@ -243,14 +261,31 @@ def test_saved_recipes_xss_and_input_validation(authed):
     assert "<script>" not in saved_name
     assert "<img" not in saved_name
 
-    # 2. Проверка выборки из API
     get_res = authed.get("/api/ml/saved_recipes")
     assert get_res.status_code == 200
     recipes = get_res.get_json()["recipes"]
     latest = recipes[0]
     assert "<script>" not in latest["recipe_name"]
+    assert special in latest["composition"]
+    assert latest["composition"][special] == 60
     for comp in latest["composition"].keys():
         assert "<script>" not in comp
+
+    markup_name = authed.post("/api/ml/save_recipe", json={
+        "composition": {"<script>Сосна</script>": 60, "Ель": 40},
+        "recipe_name": "markup"
+    })
+    assert markup_name.status_code == 400
+
+    unknown = authed.post("/api/ml/save_recipe", json={
+        "composition": {"НесуществующееСырьё": 100}
+    })
+    assert unknown.status_code == 400
+
+    too_long = authed.post("/api/ml/save_recipe", json={
+        "composition": {"О" * 121: 100}
+    })
+    assert too_long.status_code == 400
 
     # 3. Валидация нечисловых и некорректных значений долей
     bad_val = authed.post("/api/ml/save_recipe", json={

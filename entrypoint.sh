@@ -14,8 +14,18 @@ chown -R appuser:appuser /app/data /app/Uploads /app/sessions /app/app/services/
 find /app/Uploads -type f -mtime +7 -delete 2>/dev/null || true
 find /app/sessions -type f -mtime +14 -delete 2>/dev/null || true
 
-# Safe retention policy for legacy models: protects active DB models, keeps top-3 fresh versions, excludes models/v2
-python /app/scripts/cleanup_models.py --models-dir /app/app/services/models --db-path /app/data/pellets_data.db --days 30 --keep-min 3 || true
+# Retention legacy-моделей: dry-run по умолчанию.
+# Реальное удаление только при явном opt-in CLEANUP_APPLY=1.
+CLEANUP_MODE_ARGS=(--dry-run)
+if [ "${CLEANUP_APPLY:-0}" = "1" ] || [ "${CLEANUP_APPLY:-}" = "true" ] || [ "${CLEANUP_APPLY:-}" = "True" ]; then
+  CLEANUP_MODE_ARGS=(--apply)
+fi
+python /app/scripts/cleanup_models.py \
+  --models-dir /app/app/services/models \
+  --db-path /app/data/pellets_data.db \
+  --days 30 \
+  --keep-min 3 \
+  "${CLEANUP_MODE_ARGS[@]}" || true
 
 # Drop privileges and run the main command
 exec gosu appuser "$@"

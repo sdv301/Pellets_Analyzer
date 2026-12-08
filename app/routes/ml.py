@@ -514,24 +514,64 @@ def ai_ml_history():
         return jsonify({'success': False, 'error': str(e)})
 
 
+_MAX_COMPONENT_NAME_LEN = 120
+
+
+def _component_catalog(db_path: str) -> set:
+    """Имена из таблицы components. Пустой каталог не используется как фильтр."""
+    names = set()
+    try:
+        conn = sqlite3.connect(db_path)
+        cur = conn.cursor()
+        cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='components'")
+        if cur.fetchone():
+            cur.execute("SELECT component FROM components")
+            for row in cur.fetchall():
+                if row and isinstance(row[0], str) and row[0].strip():
+                    names.add(row[0].strip())
+        conn.close()
+    except Exception as exc:
+        logger.warning("Не удалось прочитать каталог компонентов: %s", exc)
+    return names
+
+
+def _reject_component_name(clean_name: str, known: set):
+    if any(ch in clean_name for ch in ('\r', '\n', '\t', '\x00')):
+        return jsonify({'success': False, 'error': 'Некорректное имя компонента'}), 400
+    if len(clean_name) > _MAX_COMPONENT_NAME_LEN:
+        return jsonify({
+            'success': False,
+            'error': f'Имя компонента длиннее {_MAX_COMPONENT_NAME_LEN} символов',
+        }), 400
+    if known:
+        if clean_name not in known:
+            return jsonify({'success': False, 'error': f'Неизвестный компонент: {clean_name}'}), 400
+    elif '<' in clean_name or '>' in clean_name:
+        return jsonify({'success': False, 'error': 'Некорректное имя компонента'}), 400
+    return None
+
+
 @ml_bp.route('/api/ml/save_recipe', methods=['POST'])
 @login_required
 def api_save_recipe():
-    """Сохраняет рецепт в серверную базу данных с валидацией и санитизацией XSS."""
+    """Сохраняет рецепт. Имена компонентов не переписываются: XSS закрыт выводом через textContent."""
     try:
         data = request.get_json(silent=True) or {}
         composition = data.get('composition', {})
         if not isinstance(composition, dict) or not composition or len(composition) > 50:
             return jsonify({'success': False, 'error': 'Состав должен быть словарем от 1 до 50 компонентов'}), 400
 
+        db_path = _get_db_path()
+        known = _component_catalog(db_path)
         clean_composition = {}
         total_sum = 0.0
         for comp_name, comp_val in composition.items():
             if not isinstance(comp_name, str) or not comp_name.strip():
                 return jsonify({'success': False, 'error': 'Имя компонента должно быть непустой строкой'}), 400
-            clean_name = re.sub(r'''[<>&"'\r\n\t]''', '', comp_name).strip()[:60]
-            if not clean_name:
-                return jsonify({'success': False, 'error': 'Некорректное имя компонента'}), 400
+            clean_name = comp_name.strip()
+            rejected = _reject_component_name(clean_name, known)
+            if rejected:
+                return rejected
             try:
                 val = float(comp_val)
             except (ValueError, TypeError):
@@ -546,8 +586,8 @@ def api_save_recipe():
 
         user_id = session.get('user_id')
         raw_name = str(data.get('recipe_name') or '').strip()
-        clean_name = re.sub(r'''[<>&"'\r\n\t]''', '', raw_name).strip()[:120]
-        recipe_name = clean_name or f"Рецепт {time.strftime('%Y-%m-%d %H:%M')}"
+        recipe_label = re.sub(r'''[<>&"'\r\n\t]''', '', raw_name).strip()[:120]
+        recipe_name = recipe_label or f"Рецепт {time.strftime('%Y-%m-%d %H:%M')}"
 
         raw_notes = str(data.get('notes') or '').strip()
         clean_notes = re.sub(r'[<>]', '', raw_notes)[:500]
@@ -556,7 +596,6 @@ def api_save_recipe():
         lab_actuals = data.get('lab_actuals') if isinstance(data.get('lab_actuals'), dict) else {}
         residuals = data.get('residuals') if isinstance(data.get('residuals'), dict) else {}
 
-        db_path = _get_db_path()
         conn = sqlite3.connect(db_path)
         cur = conn.cursor()
         cur.execute('''

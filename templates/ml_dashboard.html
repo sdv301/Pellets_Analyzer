@@ -416,7 +416,7 @@
                         <div class="p-3 border-radius-lg theme-contrast-box mb-4"
                             style="border-left: 4px solid #0d6efd !important;">
                             <h6 class="text-heading"><i class="fas fa-file-excel text-primary me-2"></i>Загрузка данных из Excel</h6>
-                            <p class="text-sm text-muted mb-3">Автоматически загружает составы и характеристики из файла в папке Uploads/. Это расширит базу для обучения.</p>
+                            <p class="text-sm text-muted mb-3">Загружает составы и характеристики из файла в папке Uploads/ только в базу. Обучение в браузере не запускается: после импорта выполните <code>python scripts/train_legacy.py</code>.</p>
                             <button type="button" class="btn btn-sm btn-outline-primary w-100 m-0" id="loadExcelBtn">
                                 <i class="fas fa-file-import me-1"></i><span class="btn-text">Загрузить из Excel</span>
                                 <div class="spinner-border spinner-border-sm ms-2 d-none" role="status"></div>
@@ -428,9 +428,9 @@
                             style="border-left: 4px solid #17ad37 !important;">
                             <h6 class="text-heading"><i class="fas fa-copy text-success me-2"></i>Масштабирование данных
                                 (Аугментация)</h6>
-                            <p class="text-sm text-muted mb-3">Если физических опытов мало, ИИ может сгенерировать
-                                виртуальные образцы, используя математические законы смешивания. Это повысит точность
-                                алгоритмов.</p>
+                            <p class="text-sm text-muted mb-3">Если физических опытов мало, можно дописать виртуальные
+                                образцы в базу. Генерация не обучает модель. После неё выполните
+                                <code>python scripts/train_legacy.py</code>.</p>
                             <form id="ml-augmentation-form" class="row g-2 align-items-end">
                                 <div class="col-md-4">
                                     <label class="text-xs fw-bold mb-1">Копий на 1 образец:</label>
@@ -951,10 +951,11 @@
                     loadComponentFeaturesFromCache(newData);
                     initSandboxFromCache(newData);
                 });
+                const cli = data.cli_command || 'python scripts/train_legacy.py';
                 Swal.fire({
                     icon: 'success',
-                    title: 'База успешно расширена!',
-                    text: data.message,
+                    title: 'База успешно расширена',
+                    text: data.message || ('Данные записаны. Обучение не запускалось. Запустите: ' + cli),
                     confirmButtonColor: '#0d6efd'
                 });
             } else {
@@ -991,7 +992,11 @@
             const data = await r.json();
 
             if (data.success) {
-                resultDiv.innerHTML = `<div class="alert alert-success py-2 px-3 mb-0 text-sm"><i class="fas fa-check me-1"></i>${data.message}</div>`;
+                const cli = data.cli_command || 'python scripts/train_legacy.py';
+                const alertOk = document.createElement('div');
+                alertOk.className = 'alert alert-success py-2 px-3 mb-0 text-sm';
+                alertOk.textContent = data.message || ('Данные записаны. Обучение не запускалось. Запустите: ' + cli);
+                resultDiv.replaceChildren(alertOk);
                 _mlStatusCache = null;
                 fetchMLStatusOnce().then(newData => {
                     updateSystemStatsFromCache(newData);
@@ -999,7 +1004,10 @@
                     initSandboxFromCache(newData);
                 });
             } else {
-                resultDiv.innerHTML = `<div class="alert alert-danger py-2 px-3 mb-0 text-sm"><i class="fas fa-exclamation-triangle me-1"></i>${data.error}</div>`;
+                const alertErr = document.createElement('div');
+                alertErr.className = 'alert alert-danger py-2 px-3 mb-0 text-sm';
+                alertErr.textContent = data.error || 'Ошибка загрузки';
+                resultDiv.replaceChildren(alertErr);
             }
         } catch (error) {
             resultDiv.innerHTML = `<div class="alert alert-danger py-2 px-3 mb-0 text-sm"><i class="fas fa-plug me-1"></i>Ошибка сети</div>`;
@@ -1477,6 +1485,22 @@
         return div.innerHTML;
     }
 
+    // Пустая ячейка CSV/JSON не является нулём: Number("") === 0, поэтому пустоту проверяем до Number.
+    function validateImportedShare(name, rawVal) {
+        if (rawVal === null || rawVal === undefined) {
+            return { ok: false, error: 'Пустая доля у компонента "' + name + '". Укажите число от 0 до 100.' };
+        }
+        const text = typeof rawVal === 'string' ? rawVal.trim() : rawVal;
+        if (text === '') {
+            return { ok: false, error: 'Пустая доля у компонента "' + name + '". Укажите число от 0 до 100.' };
+        }
+        const num = typeof text === 'number' ? text : Number(text);
+        if (!Number.isFinite(num) || num < 0 || num > 100) {
+            return { ok: false, error: 'Недопустимая доля у компонента "' + name + '": "' + rawVal + '". Допустимо от 0 до 100%.' };
+        }
+        return { ok: true, value: num };
+    }
+
     // --- СТРОГИЙ ИМПОРТ РЕЦЕПТОВ (ФАЙЛ / БАЗА ДАННЫХ) ---
     function handleRecipeFileUpload(event) {
         const file = event.target.files && event.target.files[0];
@@ -1545,12 +1569,12 @@
                     if (!availableComps.has(name)) {
                         unknownComps.push(name);
                     }
-                    const num = Number(rawVal);
-                    if (isNaN(num) || !isFinite(num) || num < 0 || num > 100) {
-                        Swal.fire({ icon: 'error', title: 'Некорректное значение', text: `Недопустимая доля у компонента "${name}": "${rawVal}". Допустимо от 0 до 100%.` });
+                    const share = validateImportedShare(name, rawVal);
+                    if (!share.ok) {
+                        Swal.fire({ icon: 'error', title: 'Некорректное значение', text: share.error });
                         return;
                     }
-                    compMap[name] = num;
+                    compMap[name] = share.value;
                 }
 
                 if (unknownComps.length > 0) {

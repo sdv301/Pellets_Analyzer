@@ -1,98 +1,207 @@
 import os
 import sqlite3
 import time
-import pytest
 from pathlib import Path
-from scripts.cleanup_models import cleanup_legacy_models, get_active_model_paths
+
+from app.database.database import init_db
+from scripts.cleanup_models import (
+    LEGACY_ACTIVE_MODEL_FILENAME,
+    cleanup_legacy_models,
+    is_under_models_v2,
+    main,
+)
 
 
-def test_cleanup_models_protects_active_and_fresh(tmp_path):
-    models_dir = tmp_path / "models"
-    models_dir.mkdir()
-    db_file = str(tmp_path / "test.db")
+def _touch(path: Path, mtime: float, payload: bytes = b"model") -> None:
+    path.write_bytes(payload)
+    os.utime(path, (mtime, mtime))
 
-    # Создаем базу и таблицу ml_model_metrics
+
+def _real_db(tmp_path: Path) -> str:
+    db_file = str(tmp_path / "pellets.db")
+    init_db(db_file)
     conn = sqlite3.connect(db_file)
-    cur = conn.cursor()
-    cur.execute("""
-        CREATE TABLE ml_model_metrics (
-            id INTEGER PRIMARY KEY,
-            model_path TEXT,
-            scaler_path TEXT,
-            is_active INTEGER
-        )
-    """)
-
-    # Создаем тестовые файлы моделей (имитируем старые файлы 40 дней назад)
-    old_time = time.time() - (40 * 86400)
-    now_time = time.time()
-
-    # 1. Активная модель (старая, но активная в БД) -> ДОЛЖНА БЫТЬ СОХРАНЕНА
-    active_model = models_dir / "model_q_active.joblib"
-    active_model.write_bytes(b"active model data")
-    os.utime(active_model, (old_time, old_time))
-
-    cur.execute("INSERT INTO ml_model_metrics (model_path, is_active) VALUES (?, 1)", (str(active_model),))
+    cols = [row[1] for row in conn.execute("PRAGMA table_info(ml_model_metrics)")]
+    assert "model_path" not in cols
+    assert "scaler_path" not in cols
+    assert "is_active" in cols
+    conn.execute(
+        """
+        INSERT INTO ml_model_metrics (target_property, algorithm, r2_score, is_active)
+        VALUES ('q', 'random_forest', 0.5, 1)
+        """
+    )
     conn.commit()
     conn.close()
+    return db_file
 
-    # 2. Неактивные старые модели (4 штуки)
-    # 3 самых свежих из них должны остаться (keep_min=3), а 4-я старая должна удалиться
-    f1 = models_dir / "model_q_v1.joblib"
-    f1.write_bytes(b"data1")
-    os.utime(f1, (old_time + 100, old_time + 100))
 
-    f2 = models_dir / "model_q_v2.joblib"
-    f2.write_bytes(b"data2")
-    os.utime(f2, (old_time + 200, old_time + 200))
+def test_cleanup_uses_real_schema_and_protects_active_legacy_model(tmp_path):
+    models_dir = tmp_path / "models"
+    models_dir.mkdir()
+    db_file = _real_db(tmp_path)
+    old_time = time.time() - (40 * 86400)
 
-    f3 = models_dir / "model_q_v3.joblib"
-    f3.write_bytes(b"data3")
-    os.utime(f3, (old_time + 300, old_time + 300))
+    # Oldest file in the pellet_models* group. keep_min=3 would drop it
+    # if protection depended on the missing model_path column.
+    active_model = models_dir / LEGACY_ACTIVE_MODEL_FILENAME
+    _touch(active_model, old_time - 5000, b"active legacy")
+    for idx, delta in enumerate((100, 200, 300), start=1):
+        _touch(models_dir / f"pellet_models_v{idx}.joblib", old_time + delta, f"v{idx}".encode())
 
-    f4 = models_dir / "model_q_v4_very_old.joblib"
-    f4.write_bytes(b"data4")
-    os.utime(f4, (old_time - 1000, old_time - 1000))
+    # A separate group with 4 stale files: only the oldest beyond keep_min goes.
+    for idx, delta in enumerate((1000, 2000, 3000, 4000), start=1):
+        _touch(models_dir / f"model_q_v{idx}.joblib", old_time + delta, f"q{idx}".encode())
+    oldest_q = models_dir / "model_q_v1.joblib"
 
-    # Сначала проверяем dry-run
-    res_dry = cleanup_legacy_models(
+    dry = cleanup_legacy_models(
         models_dir=str(models_dir),
         db_path=db_file,
         days=30,
         keep_min=3,
-        dry_run=True
+        dry_run=True,
     )
-    assert res_dry == 0
-    assert f4.exists(), "В dry-run режиме файлы не должны удаляться"
+    assert dry == 0
+    assert active_model.exists()
+    assert oldest_q.exists()
 
-    # Теперь запускаем реальную очистку
     res = cleanup_legacy_models(
         models_dir=str(models_dir),
         db_path=db_file,
         days=30,
         keep_min=3,
-        dry_run=False
+        dry_run=False,
     )
     assert res == 0
-
-    # Проверки:
-    # Активная модель сохранена
-    assert active_model.exists(), "Активная модель в БД должна быть защищена!"
-    # Топ-3 свежих сохранены
-    assert f1.exists()
-    assert f2.exists()
-    assert f3.exists()
-    # 4-я устаревшая удалена
-    assert not f4.exists(), "Старая неактивная модель сверх keep_min должна быть удалена"
+    assert active_model.exists(), "Активный legacy-артефакт pellet_models.joblib нельзя удалять"
+    assert (models_dir / "pellet_models_v1.joblib").exists()
+    assert (models_dir / "pellet_models_v2.joblib").exists()
+    assert (models_dir / "pellet_models_v3.joblib").exists()
+    assert (models_dir / "model_q_v2.joblib").exists()
+    assert (models_dir / "model_q_v3.joblib").exists()
+    assert (models_dir / "model_q_v4.joblib").exists()
+    assert not oldest_q.exists(), "Старый неактивный файл сверх keep_min должен удаляться"
 
 
 def test_cleanup_models_strictly_forbids_v2_path(tmp_path):
     v2_dir = tmp_path / "models" / "v2"
     v2_dir.mkdir(parents=True)
-    f = v2_dir / "model.joblib"
-    f.write_bytes(b"v2 artifact")
+    artifact = v2_dir / "custom_old.joblib"
+    _touch(artifact, time.time() - (400 * 86400), b"v2 artifact")
+    legacy_named = v2_dir / LEGACY_ACTIVE_MODEL_FILENAME
+    _touch(legacy_named, time.time() - (400 * 86400), b"v2 legacy name")
 
-    # Попытка запустить очистку на каталоге v2
-    res = cleanup_legacy_models(models_dir=str(v2_dir), days=0, keep_min=0)
-    assert res == 1, "Очистка в каталоге v2 должна завершаться с кодом ошибки!"
-    assert f.exists(), "Файлы в v2 ни при каких условиях не должны удаляться!"
+    res = cleanup_legacy_models(models_dir=str(v2_dir), days=0, keep_min=0, dry_run=False)
+    assert res == 1
+    assert artifact.exists()
+    assert legacy_named.exists()
+    assert is_under_models_v2(artifact)
+    assert is_under_models_v2(v2_dir)
+
+
+def test_cleanup_parent_tree_never_deletes_models_v2(tmp_path):
+    root = tmp_path / "proj"
+    legacy = root / "app" / "services" / "models"
+    v2 = root / "models" / "v2"
+    legacy.mkdir(parents=True)
+    v2.mkdir(parents=True)
+    stale = v2 / "custom_old.pkl"
+    _touch(stale, time.time() - (400 * 86400), b"do not delete")
+    active = legacy / LEGACY_ACTIVE_MODEL_FILENAME
+    _touch(active, time.time() - (400 * 86400), b"active")
+
+    res = cleanup_legacy_models(
+        models_dir=str(root),
+        days=1,
+        keep_min=0,
+        dry_run=False,
+    )
+    assert res == 0
+    assert stale.exists()
+    assert active.exists()
+
+
+def test_cli_defaults_to_dry_run(tmp_path, monkeypatch):
+    models_dir = tmp_path / "models"
+    models_dir.mkdir()
+    stale = models_dir / "model_q_old.joblib"
+    _touch(stale, time.time() - (40 * 86400))
+    monkeypatch.delenv("CLEANUP_APPLY", raising=False)
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "cleanup_models.py",
+            "--models-dir",
+            str(models_dir),
+            "--db-path",
+            str(tmp_path / "missing.db"),
+            "--days",
+            "30",
+            "--keep-min",
+            "0",
+        ],
+    )
+    assert main() == 0
+    assert stale.exists()
+
+
+def test_cli_apply_env_deletes_only_unprotected(tmp_path, monkeypatch):
+    models_dir = tmp_path / "models"
+    models_dir.mkdir()
+    db_file = _real_db(tmp_path)
+    old = time.time() - (40 * 86400)
+    active = models_dir / LEGACY_ACTIVE_MODEL_FILENAME
+    _touch(active, old, b"active")
+    stale = models_dir / "model_q_old.joblib"
+    _touch(stale, old, b"stale")
+    monkeypatch.setenv("CLEANUP_APPLY", "1")
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "cleanup_models.py",
+            "--models-dir",
+            str(models_dir),
+            "--db-path",
+            db_file,
+            "--days",
+            "30",
+            "--keep-min",
+            "0",
+        ],
+    )
+    assert main() == 0
+    assert active.exists()
+    assert not stale.exists()
+
+
+def test_explicit_dry_run_wins_over_apply_env(tmp_path, monkeypatch):
+    models_dir = tmp_path / "models"
+    models_dir.mkdir()
+    stale = models_dir / "model_q_old.joblib"
+    _touch(stale, time.time() - (40 * 86400))
+    monkeypatch.setenv("CLEANUP_APPLY", "1")
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "cleanup_models.py",
+            "--models-dir",
+            str(models_dir),
+            "--days",
+            "30",
+            "--keep-min",
+            "0",
+            "--dry-run",
+        ],
+    )
+    assert main() == 0
+    assert stale.exists()
+
+
+def test_entrypoint_cleanup_dry_run_by_default():
+    text = Path("entrypoint.sh").read_text(encoding="utf-8")
+    assert "cleanup_models.py" in text
+    assert "CLEANUP_APPLY" in text
+    assert "--dry-run" in text
+    assert "--apply" in text
+    # Unconditional deletion (the previous entrypoint line) must not remain.
+    assert "cleanup_models.py --models-dir /app/app/services/models --db-path /app/data/pellets_data.db --days 30 --keep-min 3 || true" not in text
